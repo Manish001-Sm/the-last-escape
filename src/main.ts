@@ -255,6 +255,9 @@ class LastEscapeApp {
     this.sim.player.y = cp.playerY;
     this.sim.player.hp = cp.hp;
     this.sim.player.battery = cp.battery;
+    if (typeof cp.flashlightOn === 'boolean') {
+      this.sim.player.flashlightOn = cp.flashlightOn;
+    }
     this.sim.player.hasKey1 = cp.hasKey1;
     this.sim.player.hasKey2 = cp.hasKey2;
     this.sim.player.overrideProgress = cp.overrideProgress;
@@ -295,6 +298,7 @@ class LastEscapeApp {
       playerY: this.sim.player.y,
       hp: this.sim.player.hp,
       battery: this.sim.player.battery,
+      flashlightOn: this.sim.player.flashlightOn,
       hasKey1: this.sim.player.hasKey1,
       hasKey2: this.sim.player.hasKey2,
       overrideProgress: this.sim.player.overrideProgress,

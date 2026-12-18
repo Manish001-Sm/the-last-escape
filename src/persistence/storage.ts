@@ -35,6 +35,7 @@ export interface SavedRunCheckpoint {
   playerY: number;
   hp: number;
   battery: number;
+  flashlightOn?: boolean;
   hasKey1: boolean;
   hasKey2: boolean;
   overrideProgress: number;

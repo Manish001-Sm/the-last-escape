@@ -1,5 +1,5 @@
 import { LevelData, TileType } from '../world/types';
-import { resolveCircleGridCollision } from './collision';
+import { moveBodyWithCollision, resolveCircleGridCollision } from './collision';
 import {
   DecoyEntity,
   Difficulty,
@@ -32,8 +32,8 @@ export const DIFFICULTY_PLAYER_CONFIG: Record<Difficulty, DifficultyConfig> = {
     crouchSpeed: 2.5,
     staminaDrain: 18,
     staminaRegen: 22,
-    batteryDrain: 3.0,
-    batteryRegen: 2.0,
+    batteryDrain: 1.6,
+    batteryRegen: 4.5,
     initialEmp: 2,
     initialDecoy: 3
   },
@@ -43,8 +43,8 @@ export const DIFFICULTY_PLAYER_CONFIG: Record<Difficulty, DifficultyConfig> = {
     crouchSpeed: 2.4,
     staminaDrain: 24,
     staminaRegen: 17,
-    batteryDrain: 4.2,
-    batteryRegen: 1.5,
+    batteryDrain: 2.2,
+    batteryRegen: 3.8,
     initialEmp: 1,
     initialDecoy: 2
   },
@@ -54,8 +54,8 @@ export const DIFFICULTY_PLAYER_CONFIG: Record<Difficulty, DifficultyConfig> = {
     crouchSpeed: 2.3,
     staminaDrain: 30,
     staminaRegen: 13,
-    batteryDrain: 5.5,
-    batteryRegen: 1.0,
+    batteryDrain: 3.0,
+    batteryRegen: 3.0,
     initialEmp: 1,
     initialDecoy: 1
   }
@@ -84,6 +84,7 @@ export class GameSimulation {
   private nextNoiseId = 1;
   private nextDecoyId = 1;
   private preHidePosition: { x: number; y: number } | null = null;
+  private preHideFlashlightOn: boolean | null = null;
 
   constructor(level: LevelData, difficulty: Difficulty) {
     this.level = level;
@@ -213,13 +214,23 @@ export class GameSimulation {
       }
     }
 
-    // Flashlight toggle & battery
+    // Flashlight toggle & interaction BEFORE battery drain so hiding preserves exact state
     if (input.flashlightTogglePressed) {
       if (this.player.battery > 1 || this.player.flashlightOn) {
         this.player.flashlightOn = !this.player.flashlightOn;
+        if (this.player.hidingLockerId) {
+          this.preHideFlashlightOn = this.player.flashlightOn;
+        }
         this.events.push({ type: 'FLASHLIGHT_TOGGLED', on: this.player.flashlightOn });
       }
     }
+
+    // Interaction (locker toggle / door unlock / terminal / checkpoint)
+    if (input.interactPressed) {
+      this.handleInteract();
+    }
+
+    // Battery drain / recharge (never drain or auto-switch off while hidden inside a locker)
     if (this.player.flashlightOn && !this.player.hidingLockerId) {
       this.player.battery = Math.max(0, this.player.battery - this.cfg.batteryDrain * clampedDt);
       if (this.player.battery <= 0) {
@@ -231,11 +242,6 @@ export class GameSimulation {
         this.player.maxBattery,
         this.player.battery + this.cfg.batteryRegen * clampedDt
       );
-    }
-
-    // Interaction (locker toggle / door unlock / terminal / checkpoint)
-    if (input.interactPressed) {
-      this.handleInteract();
     }
 
     // Decoy throw & EMP blast (only when not hidden in a locker)
@@ -302,12 +308,12 @@ export class GameSimulation {
     }
 
     if (moving) {
-      const targetX = this.player.x + this.player.vx * dt;
-      const targetY = this.player.y + this.player.vy * dt;
-      const resolved = resolveCircleGridCollision(
+      const resolved = moveBodyWithCollision(
         this.level,
-        targetX,
-        targetY,
+        this.player.x,
+        this.player.y,
+        this.player.vx * dt,
+        this.player.vy * dt,
         PLAYER_RADIUS,
         this.unlockedDoorKeys
       );
@@ -326,17 +332,36 @@ export class GameSimulation {
     }
   }
 
+  private exitLockerSafely(): void {
+    const lockerId = this.player.hidingLockerId;
+    if (!lockerId) return;
+    this.player.hidingLockerId = null;
+
+    if (this.preHidePosition) {
+      const safe = resolveCircleGridCollision(
+        this.level,
+        this.preHidePosition.x,
+        this.preHidePosition.y,
+        PLAYER_RADIUS,
+        this.unlockedDoorKeys
+      );
+      this.player.x = safe.x;
+      this.player.y = safe.y;
+      this.preHidePosition = null;
+    }
+
+    if (this.preHideFlashlightOn !== null) {
+      this.player.flashlightOn = this.preHideFlashlightOn;
+      this.preHideFlashlightOn = null;
+    }
+
+    this.events.push({ type: 'LOCKER_TOGGLED', hidden: false, lockerId });
+  }
+
   private handleInteract(): void {
-    // If already hiding, always allow exiting locker cleanly
+    // If already hiding, always allow exiting locker cleanly while preserving state
     if (this.player.hidingLockerId) {
-      const lockerId = this.player.hidingLockerId;
-      this.player.hidingLockerId = null;
-      if (this.preHidePosition) {
-        this.player.x = this.preHidePosition.x;
-        this.player.y = this.preHidePosition.y;
-        this.preHidePosition = null;
-      }
-      this.events.push({ type: 'LOCKER_TOGGLED', hidden: false, lockerId });
+      this.exitLockerSafely();
       return;
     }
 
@@ -416,6 +441,7 @@ export class GameSimulation {
       const dist = Math.hypot(this.player.x - (locker.x + 0.5), this.player.y - (locker.y + 0.5));
       if (dist <= 1.55) {
         this.preHidePosition = { x: this.player.x, y: this.player.y };
+        this.preHideFlashlightOn = this.player.flashlightOn;
         this.player.hidingLockerId = locker.id;
         this.player.x = locker.x + 0.5;
         this.player.y = locker.y + 0.5;
@@ -428,12 +454,12 @@ export class GameSimulation {
   private throwDecoy(): void {
     this.player.decoyCharges--;
     const throwDist = 2.4;
-    const rawX = this.player.x + Math.cos(this.player.facingAngle) * throwDist;
-    const rawY = this.player.y + Math.sin(this.player.facingAngle) * throwDist;
-    const landed = resolveCircleGridCollision(
+    const landed = moveBodyWithCollision(
       this.level,
-      rawX,
-      rawY,
+      this.player.x,
+      this.player.y,
+      Math.cos(this.player.facingAngle) * throwDist,
+      Math.sin(this.player.facingAngle) * throwDist,
       0.2,
       this.unlockedDoorKeys
     );
@@ -520,29 +546,28 @@ export class GameSimulation {
     if (this.status !== 'playing') return false;
     if (this.player.invulnerableTimer > 0) return false;
 
-    // Force exit locker if attacked inside one
+    // Force exit locker if attacked inside one while preserving flashlight setting
     if (this.player.hidingLockerId) {
-      const lockerId = this.player.hidingLockerId;
-      this.player.hidingLockerId = null;
-      if (this.preHidePosition) {
-        this.player.x = this.preHidePosition.x;
-        this.player.y = this.preHidePosition.y;
-        this.preHidePosition = null;
-      }
-      this.events.push({ type: 'LOCKER_TOGGLED', hidden: false, lockerId });
+      this.exitLockerSafely();
     }
 
     this.player.hp = Math.max(0, this.player.hp - amount);
     this.player.invulnerableTimer = 1.6;
 
-    // Knockback away from attacker
+    // Swept collision-safe knockback away from attacker
     const dx = this.player.x - attackerX;
     const dy = this.player.y - attackerY;
-    const len = Math.hypot(dx, dy) || 1;
-    const pushed = resolveCircleGridCollision(
+    const len = Math.hypot(dx, dy);
+    const knockDist = 0.75;
+    const dirX = len > 1e-4 ? dx / len : Math.cos(this.player.facingAngle + Math.PI);
+    const dirY = len > 1e-4 ? dy / len : Math.sin(this.player.facingAngle + Math.PI);
+
+    const pushed = moveBodyWithCollision(
       this.level,
-      this.player.x + (dx / len) * 0.75,
-      this.player.y + (dy / len) * 0.75,
+      this.player.x,
+      this.player.y,
+      dirX * knockDist,
+      dirY * knockDist,
       PLAYER_RADIUS,
       this.unlockedDoorKeys
     );
@@ -577,8 +602,8 @@ export class GameSimulation {
           kind: 'door',
           locked: !hasKey,
           label: hasKey
-            ? `[E] Unlock Security Door (Tier ${door.tier})`
-            : `Locked — Requires Keycard ${door.tier === 1 ? 'Alpha' : 'Beta'}`
+            ? `[E] Unlock ${door.tier === 1 ? 'Vault' : 'Airlock'} Door (Uses Keycard ${door.tier === 1 ? 'Alpha' : 'Beta'})`
+            : `Locked — Requires Keycard ${door.tier === 1 ? 'Alpha (Tier 1)' : 'Beta (Tier 2)'}`
         };
       }
     }
@@ -609,6 +634,18 @@ export class GameSimulation {
       if (d <= 1.55) {
         return { kind: 'locker', label: '[E] Hide Inside Locker' };
       }
+    }
+
+    const mainD = Math.hypot(
+      this.player.x - (this.level.mainExit.x + 0.5),
+      this.player.y - (this.level.mainExit.y + 0.5)
+    );
+    if (mainD <= 1.5 && !this.player.hasKey2) {
+      return {
+        kind: 'exit',
+        locked: true,
+        label: 'Primary Airlock Locked — Collect Keycard Beta First'
+      };
     }
 
     const altD = Math.hypot(

@@ -265,7 +265,7 @@ body,
 }
 
 .meter-track {
-  width: 120px;
+  width: 112px;
   height: 7px;
   background: #1e293b;
   border-radius: 4px;
@@ -275,6 +275,57 @@ body,
 .meter-fill {
   height: 100%;
   transition: width 0.08s linear;
+}
+
+.status-pill {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  border: 1px solid var(--border-steel);
+}
+
+.key-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(15, 23, 36, 0.72);
+  border: 1px solid var(--border-steel);
+  margin-top: 5px;
+}
+
+.key-row.collected {
+  border-color: rgba(16, 185, 129, 0.65);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.obj-list {
+  text-align: left;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.obj-step {
+  color: var(--text-muted);
+}
+
+.obj-step.active {
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.obj-step.done {
+  color: var(--accent-emerald);
+  text-decoration: line-through;
+  opacity: 0.85;
 }
 
 .prompt-banner {

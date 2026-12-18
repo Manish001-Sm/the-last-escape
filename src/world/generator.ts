@@ -337,27 +337,23 @@ function buildSingleLevel(size: MapSize, rng: SeededRng): LevelData {
   grid[mainExit.y][mainExit.x] = TileType.EXIT_MAIN;
   grid[altExit.y][altExit.x] = TileType.EXIT_ALT;
 
-  // Gate Main Exit room with Tier 2 Door at its single threshold if possible
+  // Gate Main Exit room with Tier 2 Door(s) on all approaches
   const mainDoorChoices = findRoomDoorCandidates(
     grid,
     mainExitRoom,
     width,
     height
   );
-  if (mainDoorChoices.length === 1) {
-    const d = mainDoorChoices[0];
-    grid[d.y][d.x] = TileType.DOOR_T2;
+  if (mainDoorChoices.length >= 1) {
+    for (const d of mainDoorChoices) {
+      grid[d.y][d.x] = TileType.DOOR_T2;
+    }
   } else {
-    // Fallback: enclose an adjacent cell or place Tier 2 door on one approach,
-    // or ensure at least one DOOR_T2 exists cleanly adjacent to mainExit
-    const approach = mainDoorChoices[0] ?? {
-      x: mainExit.x - 1,
-      y: mainExit.y
-    };
+    const approach = { x: mainExit.x - 1, y: mainExit.y };
     grid[approach.y][approach.x] = TileType.DOOR_T2;
   }
 
-  // Gate Security room with Tier 1 Door on its entrance
+  // Gate Security room with Tier 1 Door(s) on all approaches
   const secDoorChoices = findRoomDoorCandidates(
     grid,
     securityRoom,
@@ -365,8 +361,9 @@ function buildSingleLevel(size: MapSize, rng: SeededRng): LevelData {
     height
   );
   if (secDoorChoices.length >= 1) {
-    const d = secDoorChoices[0];
-    grid[d.y][d.x] = TileType.DOOR_T1;
+    for (const d of secDoorChoices) {
+      grid[d.y][d.x] = TileType.DOOR_T1;
+    }
   }
 
   // Compute reachability with 0 keys to place KEYCARD_1 safely

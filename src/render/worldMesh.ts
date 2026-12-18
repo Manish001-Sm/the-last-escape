@@ -199,17 +199,17 @@ export function buildWorldVisuals(
   const lockerGeo = track(new THREE.BoxGeometry(1.1, 1.85, 1.1));
   const lockerMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x2c3b4f,
-      roughness: 0.4,
-      metalness: 0.65
+      color: 0x3b4f6b,
+      roughness: 0.35,
+      metalness: 0.6
     })
   );
-  const ledGeo = track(new THREE.BoxGeometry(0.18, 0.12, 0.08));
+  const ledGeo = track(new THREE.BoxGeometry(0.45, 0.14, 1.14));
   const ledMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x22d3ee,
+      color: 0x38bdf8,
       emissive: 0x22d3ee,
-      emissiveIntensity: 1.2
+      emissiveIntensity: 1.8
     })
   );
   for (const locker of level.lockers) {
@@ -218,7 +218,7 @@ export function buildWorldVisuals(
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     const led = new THREE.Mesh(ledGeo, ledMat);
-    led.position.set(0, 0.52, 0.56);
+    led.position.set(0, 0.65, 0);
     mesh.add(led);
     root.add(mesh);
   }
@@ -312,8 +312,10 @@ export function buildWorldVisuals(
 
   // Collectibles
   const itemVisuals: ItemVisual[] = [];
-  const cardGeo = track(new THREE.BoxGeometry(0.55, 0.08, 0.36));
-  const orbGeo = track(new THREE.OctahedronGeometry(0.26, 0));
+  const cardGeo = track(new THREE.BoxGeometry(0.72, 0.12, 0.48));
+  const orbGeo = track(new THREE.OctahedronGeometry(0.32, 0));
+  const haloGeo = track(new THREE.RingGeometry(0.38, 0.52, 20));
+  haloGeo.rotateX(-Math.PI / 2);
 
   for (const item of level.items) {
     const group = new THREE.Group();
@@ -330,17 +332,35 @@ export function buildWorldVisuals(
       new THREE.MeshStandardMaterial({
         color: col,
         emissive: col,
-        emissiveIntensity: 1.35,
-        roughness: 0.25,
-        metalness: 0.6
+        emissiveIntensity: 1.85,
+        roughness: 0.2,
+        metalness: 0.5
+      })
+    );
+    const haloMat = track(
+      new THREE.MeshBasicMaterial({
+        color: col,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false
       })
     );
     const isCard = item.kind === 'KEYCARD_1' || item.kind === 'KEYCARD_2';
     const mesh = new THREE.Mesh(isCard ? cardGeo : orbGeo, mat);
     mesh.castShadow = true;
-    group.add(mesh);
+    const halo = new THREE.Mesh(haloGeo, haloMat);
+    halo.position.y = -0.56;
+    group.add(mesh, halo);
 
-    const baseY = 0.62;
+    if (isCard) {
+      const itemLight = new THREE.PointLight(col, 2.4, 5.5);
+      itemLight.position.y = 0.2;
+      group.add(itemLight);
+      disposables.push(itemLight);
+    }
+
+    const baseY = 0.68;
     group.position.set(item.x * TILE_SIZE, baseY, item.y * TILE_SIZE);
     root.add(group);
     itemVisuals.push({ item, group, baseY });

@@ -31,10 +31,10 @@ export class GameSceneRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.38;
 
-    this.scene.background = new THREE.Color(0x070a0f);
-    this.scene.fog = new THREE.FogExp2(0x070a0f, 0.032);
+    this.scene.background = new THREE.Color(0x0d1420);
+    this.scene.fog = new THREE.FogExp2(0x0d1420, 0.015);
 
     this.camera = new THREE.PerspectiveCamera(
       44,
@@ -43,10 +43,10 @@ export class GameSceneRenderer {
       90
     );
 
-    const ambient = new THREE.AmbientLight(0x334155, 0.85);
-    const hemi = new THREE.HemisphereLight(0x38bdf8, 0x0f172a, 0.45);
-    const dir = new THREE.DirectionalLight(0x94a3b8, 0.55);
-    dir.position.set(14, 24, 12);
+    const ambient = new THREE.AmbientLight(0x64748b, 1.35);
+    const hemi = new THREE.HemisphereLight(0x7dd3fc, 0x1e293b, 0.85);
+    const dir = new THREE.DirectionalLight(0xcbd5e1, 0.95);
+    dir.position.set(16, 28, 14);
     this.scene.add(ambient, hemi, dir);
 
     this.textures = createFacilityTextures();

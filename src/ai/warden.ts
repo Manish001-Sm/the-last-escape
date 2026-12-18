@@ -1,4 +1,4 @@
-import { resolveCircleGridCollision } from '../sim/collision';
+import { moveBodyWithCollision } from '../sim/collision';
 import { GameSimulation } from '../sim/engine';
 import { Difficulty } from '../sim/types';
 import { findPath } from '../world/pathfinding';
@@ -265,7 +265,7 @@ export class WardenAgent {
     }
 
     // Movement along path
-    this.followPath(clampedDt);
+    this.followPath(clampedDt, sim.unlockedDoorKeys);
 
     // Contact capture / damage check (only if not hidden inside unchecked locker)
     if (!sim.player.hidingLockerId && this.attackCooldown <= 0) {
@@ -444,14 +444,14 @@ export class WardenAgent {
     this.path = [];
   }
 
-  private followPath(dt: number): void {
+  private followPath(dt: number, unlockedDoorKeys: Set<string>): void {
     if (!this.searchTarget) return;
 
     const myTile = { x: Math.floor(this.x), y: Math.floor(this.y) };
     if (this.path.length === 0 || this.pathIndex >= this.path.length || this.repathTimer <= 0) {
       this.repathTimer = this.state === 'PURSUIT' ? 0.35 : 1.1;
       const computed = findPath(this.level, myTile, this.searchTarget, {
-        allowLockedDoors: true
+        unlockedDoors: unlockedDoorKeys
       });
       if (computed.length > 1) {
         this.path = computed;
@@ -488,12 +488,14 @@ export class WardenAgent {
     const targetAngle = Math.atan2(ny, nx);
     this.facingAngle = lerpAngle(this.facingAngle, targetAngle, Math.min(1, dt * 8));
 
-    const moved = resolveCircleGridCollision(
+    const moved = moveBodyWithCollision(
       this.level,
-      this.x + nx * speed * dt,
-      this.y + ny * speed * dt,
+      this.x,
+      this.y,
+      nx * speed * dt,
+      ny * speed * dt,
       WARDEN_RADIUS,
-      new Set() // Warden has facility master clearance
+      unlockedDoorKeys
     );
     this.x = moved.x;
     this.y = moved.y;

@@ -17,20 +17,20 @@ function makeCanvas(size = 128): [HTMLCanvasElement, CanvasRenderingContext2D] {
 }
 
 export function createFacilityTextures(): FacilityTextures {
-  // 1. Industrial floor grate
+  // 1. Industrial floor grate (high-contrast slate steel so corridors read clearly)
   const [fCanvas, fCtx] = makeCanvas(128);
-  fCtx.fillStyle = '#0f1620';
+  fCtx.fillStyle = '#1b2636';
   fCtx.fillRect(0, 0, 128, 128);
-  fCtx.strokeStyle = '#1d2939';
-  fCtx.lineWidth = 2;
+  fCtx.strokeStyle = '#31445e';
+  fCtx.lineWidth = 3;
   fCtx.strokeRect(2, 2, 124, 124);
-  fCtx.fillStyle = '#151f2b';
+  fCtx.fillStyle = '#243347';
   for (let y = 12; y < 118; y += 16) {
     for (let x = 12; x < 118; x += 16) {
       fCtx.fillRect(x, y, 8, 8);
     }
   }
-  fCtx.fillStyle = '#253547';
+  fCtx.fillStyle = '#476182';
   for (const [rx, ry] of [
     [8, 8],
     [116, 8],
@@ -46,33 +46,33 @@ export function createFacilityTextures(): FacilityTextures {
 
   // 2. Brushed steel wall panel
   const [wCanvas, wCtx] = makeCanvas(128);
-  wCtx.fillStyle = '#1b2430';
+  wCtx.fillStyle = '#2d3d52';
   wCtx.fillRect(0, 0, 128, 128);
-  wCtx.fillStyle = '#243040';
+  wCtx.fillStyle = '#3a4e68';
   wCtx.fillRect(6, 10, 116, 50);
   wCtx.fillRect(6, 68, 116, 44);
-  wCtx.fillStyle = '#10161e';
+  wCtx.fillStyle = '#19222e';
   wCtx.fillRect(0, 116, 128, 12);
-  wCtx.fillStyle = '#334458';
-  wCtx.fillRect(0, 62, 128, 2);
+  wCtx.fillStyle = '#5c7899';
+  wCtx.fillRect(0, 62, 128, 3);
   const wall = new THREE.CanvasTexture(wCanvas);
   wall.colorSpace = THREE.SRGBColorSpace;
 
-  // 3. Wall top cap
+  // 3. Wall top cap with bright rim for crisp 2.5D maze readability
   const [tCanvas, tCtx] = makeCanvas(64);
-  tCtx.fillStyle = '#0d1219';
+  tCtx.fillStyle = '#172130';
   tCtx.fillRect(0, 0, 64, 64);
-  tCtx.strokeStyle = '#273547';
-  tCtx.lineWidth = 3;
+  tCtx.strokeStyle = '#4a6485';
+  tCtx.lineWidth = 4;
   tCtx.strokeRect(2, 2, 60, 60);
   const wallTop = new THREE.CanvasTexture(tCanvas);
   wallTop.colorSpace = THREE.SRGBColorSpace;
 
   // 4. Hazard caution stripes
   const [hCanvas, hCtx] = makeCanvas(128);
-  hCtx.fillStyle = '#161b22';
+  hCtx.fillStyle = '#1e2530';
   hCtx.fillRect(0, 0, 128, 128);
-  hCtx.fillStyle = '#d97706';
+  hCtx.fillStyle = '#f59e0b';
   for (let i = -128; i < 256; i += 28) {
     hCtx.beginPath();
     hCtx.moveTo(i, 0);

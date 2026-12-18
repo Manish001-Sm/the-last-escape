@@ -85,6 +85,8 @@ export interface LevelData {
 export interface PathOptions {
   tier1Unlocked?: boolean;
   tier2Unlocked?: boolean;
+  /** Specific door coordinates ("x,y") currently unlocked in the active simulation */
+  unlockedDoors?: Set<string>;
   /** AI can pass through closed doors if unlocked or open, or treat locked doors as impassable */
   allowLockedDoors?: boolean;
   avoidTiles?: Set<string>;

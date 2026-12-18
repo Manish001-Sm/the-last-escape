@@ -31,14 +31,22 @@ export function isOpaqueTile(
 
 export function isPassableTile(
   tile: TileType,
-  options: PathOptions = {}
+  options: PathOptions = {},
+  gx?: number,
+  gy?: number
 ): boolean {
   if (isSolidTile(tile)) return false;
   if (tile === TileType.LOCKER) return false;
   if (tile === TileType.DOOR_T1) {
+    if (options.unlockedDoors && gx !== undefined && gy !== undefined) {
+      return options.unlockedDoors.has(`${gx},${gy}`);
+    }
     return Boolean(options.tier1Unlocked || options.allowLockedDoors);
   }
   if (tile === TileType.DOOR_T2) {
+    if (options.unlockedDoors && gx !== undefined && gy !== undefined) {
+      return options.unlockedDoors.has(`${gx},${gy}`);
+    }
     return Boolean(options.tier2Unlocked || options.allowLockedDoors);
   }
   return true;
@@ -121,7 +129,7 @@ export function findPath(
 
       const tile = grid[ny][nx];
       const isGoal = nKey === goalKey;
-      if (!isGoal && !isPassableTile(tile, options)) continue;
+      if (!isGoal && !isPassableTile(tile, options, nx, ny)) continue;
       if (isGoal && isSolidTile(tile)) continue;
 
       const stepPenalty =
