@@ -91,9 +91,11 @@ export class SoundEngine {
     const threat =
       state === 'PURSUIT'
         ? 1.0
-        : state === 'INTERCEPT' || state === 'CHECK_LOCKER'
-          ? Math.max(0.35, 1 - wardenDistance / 16)
-          : Math.max(0, 1 - wardenDistance / 12);
+        : state === 'RETREAT' || state === 'STUNNED'
+          ? 0.0
+          : state === 'INTERCEPT' || state === 'CHECK_LOCKER'
+            ? Math.max(0.35, 1 - wardenDistance / 16)
+            : Math.max(0, 1 - wardenDistance / 12);
 
     if (threat < 0.2) {
       this.heartbeatTimer = 0;

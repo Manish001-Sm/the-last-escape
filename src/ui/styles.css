@@ -364,14 +364,41 @@ body,
 .minimap-wrap {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
+  align-items: stretch;
+  gap: 6px;
 }
 
 #minimap-canvas {
   border-radius: 6px;
   border: 1px solid var(--border-steel);
   background: #060a10;
+  display: block;
+}
+
+.minimap-legend {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 3px 10px;
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.warden-chip.state-RETREAT {
+  border-left-color: #64748b;
 }
 
 /* Dashboard */

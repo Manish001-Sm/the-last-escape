@@ -7,6 +7,7 @@ export type WardenState =
   | 'INTERCEPT'
   | 'CHECK_LOCKER'
   | 'PURSUIT'
+  | 'RETREAT'
   | 'STUNNED';
 
 export type WardenTactic =
@@ -80,6 +81,8 @@ export interface WardenDifficultyTuning {
   patrolSpeed: number;
   investigateSpeed: number;
   pursuitSpeed: number;
+  retreatSpeed: number;
+  retreatDuration: number;
   visionRange: number;
   visionHalfAngleRad: number;
   hearingMultiplier: number;
@@ -104,5 +107,6 @@ export interface WardenTelemetry {
   predictionConfidence: number;
   adaptationLevel: number; // 0..100 based on matchesPlayed & prediction accuracy
   stunRemaining: number;
+  retreatRemaining: number;
   alertProgress: number; // 0..1 reaction buildup
 }

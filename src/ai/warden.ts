@@ -1,9 +1,9 @@
 import { moveBodyWithCollision } from '../sim/collision';
 import { GameSimulation } from '../sim/engine';
 import { Difficulty } from '../sim/types';
-import { findPath } from '../world/pathfinding';
+import { findPath, isPassableTile } from '../world/pathfinding';
 import { createRng, SeededRng } from '../world/rng';
-import { GridPoint, LevelData } from '../world/types';
+import { GridPoint, LevelData, LockerSpot } from '../world/types';
 import {
   HEATMAP_SIZE,
   predictNextSector,
@@ -24,7 +24,7 @@ import {
   WardenTelemetry
 } from './types';
 
-export const WARDEN_RADIUS = 0.3;
+export const WARDEN_RADIUS = 0.26;
 
 export class WardenAgent {
   readonly level: LevelData;
@@ -44,6 +44,7 @@ export class WardenAgent {
   private pathIndex = 0;
   private repathTimer = 0;
   private stunTimer = 0;
+  private retreatTimer = 0;
   private reactionTimer = 0;
   private tacticTimer = 0;
   private tacticRewarded = false;
@@ -59,6 +60,12 @@ export class WardenAgent {
   private pendingLockerId: string | null = null;
   private attackCooldown = 0;
 
+  // Stuck detection & automatic recovery state
+  private stuckCheckTimer = 0;
+  private lastProgressX: number;
+  private lastProgressY: number;
+  private stuckStrikes = 0;
+
   constructor(
     level: LevelData,
     difficulty: Difficulty,
@@ -72,13 +79,39 @@ export class WardenAgent {
     this.rng = createRng(seed ^ 0x51f15e);
     this.x = level.wardenSpawn.x + 0.5;
     this.y = level.wardenSpawn.y + 0.5;
+    this.lastProgressX = this.x;
+    this.lastProgressY = this.y;
   }
 
   applyEmpStun(durationSeconds = 2.6): void {
     this.stunTimer = Math.max(this.stunTimer, durationSeconds);
+    this.retreatTimer = 0;
     this.state = 'STUNNED';
     this.reactionTimer = 0;
     this.currentPredictionLabel = 'Sensors Scrambled (EMP)';
+  }
+
+  /**
+   * Transitions Warden into RETREAT recovery after landing a hit so the player
+   * gets a fair window to break line-of-sight and escape before Search -> Chase resumes.
+   */
+  triggerRetreat(sim: GameSimulation): void {
+    this.state = 'RETREAT';
+    this.retreatTimer = this.tuning.retreatDuration;
+    this.reactionTimer = 0;
+    this.pursuitMemoryTimer = 0;
+    this.pendingLockerId = null;
+    this.attackCooldown = this.tuning.retreatDuration + 0.45;
+    this.stuckStrikes = 0;
+    this.stuckCheckTimer = 0;
+    this.path = [];
+    this.pathIndex = 0;
+
+    const retreatGoal = this.pickRetreatTarget(sim);
+    this.searchTarget = retreatGoal;
+    this.targetSectorName = this.getRoomNameAtTile(retreatGoal.x, retreatGoal.y);
+    this.currentPredictionLabel = `Disengaging — Recovery (${this.retreatTimer.toFixed(1)}s)`;
+    this.currentPredictionConfidence = 0;
   }
 
   getTelemetry(): WardenTelemetry {
@@ -99,6 +132,7 @@ export class WardenAgent {
       predictionConfidence: this.currentPredictionConfidence,
       adaptationLevel,
       stunRemaining: this.stunTimer,
+      retreatRemaining: this.retreatTimer,
       alertProgress: Math.min(1, this.reactionTimer / this.tuning.reactionDelay)
     };
   }
@@ -117,6 +151,34 @@ export class WardenAgent {
       if (this.stunTimer === 0) {
         this.state = 'PATROL';
         this.path = [];
+        this.pathIndex = 0;
+      }
+      return;
+    }
+
+    // RETREAT / RECOVERY PHASE: move away cleanly, do not attack or chase until complete
+    if (this.state === 'RETREAT' || this.retreatTimer > 0) {
+      this.retreatTimer = Math.max(0, this.retreatTimer - clampedDt);
+      this.reactionTimer = 0;
+      this.currentPredictionLabel = `Disengaging — Recovery (${this.retreatTimer.toFixed(1)}s)`;
+
+      if (
+        !this.searchTarget ||
+        (this.path.length > 0 && this.pathIndex >= this.path.length)
+      ) {
+        this.searchTarget = this.pickRetreatTarget(sim);
+        this.path = [];
+      }
+
+      this.followPath(clampedDt, sim, observer);
+
+      if (this.retreatTimer <= 0) {
+        // Transition: Retreat/Recovery -> Search
+        this.state = 'PATROL';
+        this.path = [];
+        this.pathIndex = 0;
+        this.reactionTimer = 0;
+        this.choosePredictiveOrInvestigate(sim, observer);
       }
       return;
     }
@@ -168,20 +230,28 @@ export class WardenAgent {
       if (this.state === 'PURSUIT') {
         this.pursuitMemoryTimer -= clampedDt;
         if (this.pursuitMemoryTimer <= 0) {
-          // Lost visual: check if player vanished right next to a locker!
+          // Lost visual: check if player vanished right next to a reachable locker
           const nearbyLocker = this.findLockerNear(
             this.lastKnownPlayer?.x ?? this.x,
             this.lastKnownPlayer?.y ?? this.y,
             2.4
           );
-          if (nearbyLocker && (this.memory.lockerUsageEma > 0.15 || this.rng.next() < 0.45)) {
+          const lockerApproach = nearbyLocker
+            ? this.findReachableApproachForLocker(nearbyLocker, sim.unlockedDoorKeys)
+            : null;
+          if (
+            nearbyLocker &&
+            lockerApproach &&
+            (this.memory.lockerUsageEma > 0.15 || this.rng.next() < 0.45)
+          ) {
             this.state = 'CHECK_LOCKER';
             this.pendingLockerId = nearbyLocker.id;
-            this.searchTarget = { x: nearbyLocker.x, y: nearbyLocker.y };
+            this.searchTarget = lockerApproach;
             this.targetSectorName = this.getRoomNameById(nearbyLocker.sectorId);
             this.currentPredictionLabel = 'Suspect Vanished — Checking Locker';
             this.currentPredictionConfidence = 0.72;
             this.path = [];
+            this.pathIndex = 0;
           } else {
             this.choosePredictiveOrInvestigate(sim, observer);
           }
@@ -197,13 +267,20 @@ export class WardenAgent {
     ) {
       this.investigatedNoiseIds.add(perception.heardNoise.id);
       if (perception.heardNoise.source === 'decoy') {
-        // Experienced AI learns to doubt decoys slightly more often
-        const ignoreChance = Math.min(0.45, Math.max(0, (1 - this.memory.decoyFallRateEma) * 0.35));
+        const ignoreChance = Math.min(
+          0.45,
+          Math.max(0, (1 - this.memory.decoyFallRateEma) * 0.35)
+        );
         if (this.memory.matchesPlayed >= 2 && this.rng.next() < ignoreChance) {
           this.currentPredictionLabel = 'Ignored Suspected Decoy';
         } else {
           observer.recordDecoyInvestigated();
-          this.enterInvestigate(perception.heardNoise.x, perception.heardNoise.y, 'Acoustic Decoy Signal');
+          this.enterInvestigate(
+            perception.heardNoise.x,
+            perception.heardNoise.y,
+            'Acoustic Decoy Signal',
+            sim.unlockedDoorKeys
+          );
         }
       } else {
         this.rewardCurrentTactic(0.45);
@@ -212,7 +289,8 @@ export class WardenAgent {
           perception.heardNoise.y,
           perception.heardNoise.source === 'door'
             ? 'Security Door Breach'
-            : 'Footstep Acoustics'
+            : 'Footstep Acoustics',
+          sim.unlockedDoorKeys
         );
       }
     }
@@ -242,39 +320,42 @@ export class WardenAgent {
     }
 
     if (this.state === 'CHECK_LOCKER' && this.searchTarget) {
-      const dist = Math.hypot(
-        this.searchTarget.x + 0.5 - this.x,
-        this.searchTarget.y + 0.5 - this.y
-      );
-      if (dist <= 1.25) {
-        // Inspect the locker: if player is actually inside it, flush & hit!
+      const locker = this.level.lockers.find((l) => l.id === this.pendingLockerId);
+      const lx = locker ? locker.x + 0.5 : this.searchTarget.x + 0.5;
+      const ly = locker ? locker.y + 0.5 : this.searchTarget.y + 0.5;
+      const dist = Math.hypot(lx - this.x, ly - this.y);
+      if (dist <= 1.35) {
         if (this.pendingLockerId && sim.player.hidingLockerId === this.pendingLockerId) {
           this.rewardCurrentTactic(1.0);
-          sim.applyDamageToPlayer(1, this.x, this.y);
-          this.attackCooldown = 1.4;
-          this.state = 'PURSUIT';
-          this.pursuitMemoryTimer = 3.0;
+          const hit = sim.applyDamageToPlayer(1, this.x, this.y);
           this.currentPredictionLabel = 'Flushed Target From Locker';
+          if (hit && sim.status === 'playing') {
+            this.triggerRetreat(sim);
+            return;
+          }
         } else {
           this.rewardCurrentTactic(-0.15);
           this.pendingLockerId = null;
           this.state = 'PATROL';
           this.path = [];
+          this.pathIndex = 0;
         }
       }
     }
 
-    // Movement along path
-    this.followPath(clampedDt, sim.unlockedDoorKeys);
+    // Movement along path with stuck detection & recovery
+    this.followPath(clampedDt, sim, observer);
 
-    // Contact capture / damage check (only if not hidden inside unchecked locker)
+    // Contact capture / damage check (never while retreating or hidden)
     if (!sim.player.hidingLockerId && this.attackCooldown <= 0) {
       const distToPlayer = Math.hypot(sim.player.x - this.x, sim.player.y - this.y);
       if (distToPlayer <= 0.68 && (perception.seesPlayer || this.state === 'PURSUIT')) {
         const hit = sim.applyDamageToPlayer(1, this.x, this.y);
         if (hit) {
-          this.attackCooldown = 1.5;
           this.rewardCurrentTactic(1.1);
+          if (sim.status === 'playing') {
+            this.triggerRetreat(sim);
+          }
         }
       }
     }
@@ -300,15 +381,24 @@ export class WardenAgent {
     return `${alert}_${phase}` as ContextKey;
   }
 
-  private enterInvestigate(tx: number, ty: number, label: string): void {
-    const gx = Math.min(this.level.width - 1, Math.max(0, Math.floor(tx)));
-    const gy = Math.min(this.level.height - 1, Math.max(0, Math.floor(ty)));
+  private enterInvestigate(
+    tx: number,
+    ty: number,
+    label: string,
+    unlockedDoors: Set<string>
+  ): void {
+    const rawGx = Math.min(this.level.width - 1, Math.max(0, Math.floor(tx)));
+    const rawGy = Math.min(this.level.height - 1, Math.max(0, Math.floor(ty)));
+    const snapped = this.findNearestReachableTile(rawGx, rawGy, unlockedDoors);
+    if (!snapped) return;
+
     this.state = 'INVESTIGATE';
-    this.searchTarget = { x: gx, y: gy };
+    this.searchTarget = snapped;
     this.currentPredictionLabel = label;
     this.currentPredictionConfidence = 0.65;
-    this.targetSectorName = this.getRoomNameAtTile(gx, gy);
+    this.targetSectorName = this.getRoomNameAtTile(snapped.x, snapped.y);
     this.path = [];
+    this.pathIndex = 0;
   }
 
   private choosePredictiveOrInvestigate(
@@ -323,7 +413,7 @@ export class WardenAgent {
       );
       if (pred && this.rng.next() >= this.tuning.mistakeChance) {
         const targetPt = this.getCenterForSector(pred.predictedSector);
-        if (targetPt) {
+        if (targetPt && this.isReachable(targetPt, sim.unlockedDoorKeys)) {
           observer.registerPrediction(
             this.lastKnownPlayer.sectorId,
             pred.predictedSector,
@@ -334,6 +424,7 @@ export class WardenAgent {
           this.activeTactic = 'INTERCEPT_PREDICTED';
           this.searchTarget = targetPt;
           this.path = [];
+          this.pathIndex = 0;
           this.targetSectorName = this.getRoomNameAtTile(targetPt.x, targetPt.y);
           this.currentPredictionLabel = `Intercepting ${this.targetSectorName}`;
           this.currentPredictionConfidence = pred.confidence;
@@ -350,6 +441,7 @@ export class WardenAgent {
   ): void {
     this.tacticTimer = 0;
     this.tacticRewarded = false;
+    const unlockedDoors = sim.unlockedDoorKeys;
 
     const tactic = selectTactic(
       this.memory,
@@ -361,52 +453,63 @@ export class WardenAgent {
     this.activeTactic = tactic;
     observer.recordTacticChosen(tactic);
 
-    // Controlled mistake: occasionally pick a non-optimal random room
+    // Controlled mistake: pick a random reachable room
     if (this.rng.next() < this.tuning.mistakeChance) {
-      const randomRoom = this.rng.pick(this.level.rooms);
+      const chosen = this.pickReachableRoom(unlockedDoors);
       this.state = 'PATROL';
-      this.searchTarget = { ...randomRoom.center };
-      this.targetSectorName = randomRoom.name;
-      this.currentPredictionLabel = `Sweeping ${randomRoom.name}`;
+      this.searchTarget = { ...chosen.center };
+      this.targetSectorName = chosen.name;
+      this.currentPredictionLabel = `Sweeping ${chosen.name}`;
       this.currentPredictionConfidence = 0.25;
       this.path = [];
+      this.pathIndex = 0;
       return;
     }
 
     if (tactic === 'CHECK_LOCKERS' && this.level.lockers.length > 0) {
-      const locker = this.rng.pick(this.level.lockers);
-      this.state = 'CHECK_LOCKER';
-      this.pendingLockerId = locker.id;
-      this.searchTarget = { x: locker.x, y: locker.y };
-      this.targetSectorName = this.getRoomNameById(locker.sectorId);
-      this.currentPredictionLabel = `Checking Lockers (${this.targetSectorName})`;
-      this.currentPredictionConfidence = Math.max(0.45, this.memory.lockerUsageEma);
-      this.path = [];
-      return;
+      const reachableLockers: Array<{ locker: LockerSpot; approach: GridPoint }> = [];
+      for (const l of this.level.lockers) {
+        const approach = this.findReachableApproachForLocker(l, unlockedDoors);
+        if (approach) reachableLockers.push({ locker: l, approach });
+      }
+      if (reachableLockers.length > 0) {
+        const picked = this.rng.pick(reachableLockers);
+        this.state = 'CHECK_LOCKER';
+        this.pendingLockerId = picked.locker.id;
+        this.searchTarget = picked.approach;
+        this.targetSectorName = this.getRoomNameById(picked.locker.sectorId);
+        this.currentPredictionLabel = `Checking Lockers (${this.targetSectorName})`;
+        this.currentPredictionConfidence = Math.max(0.45, this.memory.lockerUsageEma);
+        this.path = [];
+        this.pathIndex = 0;
+        return;
+      }
     }
 
     if (tactic === 'INTERCEPT_PREDICTED') {
-      // Predict likely objective or exit based on learned history
       const useAlt =
         this.memory.altExitCount > this.memory.mainExitCount &&
         this.memory.matchesPlayed > 0;
       const goalRoom = this.level.rooms.find((r) =>
         useAlt ? r.kind === 'exit_alt' : r.kind === 'exit_main'
-      ) ?? this.rng.pick(this.level.rooms);
-      const fromSec = this.lastKnownPlayer?.sectorId ?? this.getSectorAt(this.x, this.y);
-      observer.registerPrediction(fromSec, String(goalRoom.id), 0.62, sim.elapsedTime);
+      );
+      if (goalRoom && this.isReachable(goalRoom.center, unlockedDoors)) {
+        const fromSec = this.lastKnownPlayer?.sectorId ?? this.getSectorAt(this.x, this.y);
+        observer.registerPrediction(fromSec, String(goalRoom.id), 0.62, sim.elapsedTime);
 
-      this.state = 'INTERCEPT';
-      this.searchTarget = { ...goalRoom.center };
-      this.targetSectorName = goalRoom.name;
-      this.currentPredictionLabel = `Anticipating ${goalRoom.name}`;
-      this.currentPredictionConfidence = 0.62;
-      this.path = [];
-      return;
+        this.state = 'INTERCEPT';
+        this.searchTarget = { ...goalRoom.center };
+        this.targetSectorName = goalRoom.name;
+        this.currentPredictionLabel = `Anticipating ${goalRoom.name}`;
+        this.currentPredictionConfidence = 0.62;
+        this.path = [];
+        this.pathIndex = 0;
+        return;
+      }
     }
 
     if (tactic === 'PATROL_HOTSPOTS' && this.memory.matchesPlayed > 0) {
-      const hotspot = this.pickHeatmapHotspot();
+      const hotspot = this.pickHeatmapHotspot(unlockedDoors);
       if (hotspot) {
         this.state = 'PATROL';
         this.searchTarget = hotspot;
@@ -414,26 +517,35 @@ export class WardenAgent {
         this.currentPredictionLabel = `Patrolling High-Traffic Zone`;
         this.currentPredictionConfidence = 0.58;
         this.path = [];
+        this.pathIndex = 0;
         return;
       }
     }
 
-    if (tactic === 'FLANK_LAST_KNOWN' && this.lastKnownPlayer) {
-      const flank = this.rng.pick(this.level.junctions.length > 0 ? this.level.junctions : [this.level.rooms[0].center]);
-      this.state = 'INTERCEPT';
-      this.searchTarget = { ...flank };
-      this.targetSectorName = this.getRoomNameAtTile(flank.x, flank.y);
-      this.currentPredictionLabel = `Flanking Loop Choke`;
-      this.currentPredictionConfidence = 0.55;
-      this.path = [];
-      return;
+    if (tactic === 'FLANK_LAST_KNOWN' && this.lastKnownPlayer && this.level.junctions.length > 0) {
+      const reachableJuncs = this.level.junctions.filter((j) =>
+        this.isReachable(j, unlockedDoors)
+      );
+      if (reachableJuncs.length > 0) {
+        const flank = this.rng.pick(reachableJuncs);
+        this.state = 'INTERCEPT';
+        this.searchTarget = { ...flank };
+        this.targetSectorName = this.getRoomNameAtTile(flank.x, flank.y);
+        this.currentPredictionLabel = `Flanking Loop Choke`;
+        this.currentPredictionConfidence = 0.55;
+        this.path = [];
+        this.pathIndex = 0;
+        return;
+      }
     }
 
-    // Default SWEEP_UNSEEN
-    const unseen = this.level.rooms.filter((r) => !this.visitedRooms.has(r.id));
-    const chosen = unseen.length > 0 ? this.rng.pick(unseen) : this.rng.pick(this.level.rooms);
+    // Default SWEEP_UNSEEN over verified reachable rooms
+    const reachableRooms = this.getReachableRooms(unlockedDoors);
+    const unseen = reachableRooms.filter((r) => !this.visitedRooms.has(r.id));
+    const pool = unseen.length > 0 ? unseen : reachableRooms;
+    const chosen = this.rng.pick(pool);
     this.visitedRooms.add(chosen.id);
-    if (this.visitedRooms.size >= this.level.rooms.length) {
+    if (this.visitedRooms.size >= reachableRooms.length) {
       this.visitedRooms.clear();
     }
     this.state = 'PATROL';
@@ -442,23 +554,45 @@ export class WardenAgent {
     this.currentPredictionLabel = `Sweeping ${chosen.name}`;
     this.currentPredictionConfidence = 0.35;
     this.path = [];
+    this.pathIndex = 0;
   }
 
-  private followPath(dt: number, unlockedDoorKeys: Set<string>): void {
+  private followPath(
+    dt: number,
+    sim: GameSimulation,
+    observer: MatchObserver
+  ): void {
     if (!this.searchTarget) return;
-
+    const unlockedDoorKeys = sim.unlockedDoorKeys;
     const myTile = { x: Math.floor(this.x), y: Math.floor(this.y) };
+
     if (this.path.length === 0 || this.pathIndex >= this.path.length || this.repathTimer <= 0) {
-      this.repathTimer = this.state === 'PURSUIT' ? 0.35 : 1.1;
+      this.repathTimer =
+        this.state === 'PURSUIT' ? 0.35 : this.state === 'RETREAT' ? 0.7 : 1.05;
       const computed = findPath(this.level, myTile, this.searchTarget, {
         unlockedDoors: unlockedDoorKeys
       });
       if (computed.length > 1) {
         this.path = computed;
         this.pathIndex = 1;
-      } else {
-        this.path = [this.searchTarget];
+      } else if (computed.length === 1) {
+        this.path = computed;
         this.pathIndex = 0;
+      } else {
+        // Target is unreachable (e.g. behind locked door) — immediately recover with reachable target
+        this.recoverBlockedPath(sim, observer);
+        return;
+      }
+    }
+
+    // Advance past any waypoints already reached so corners flow smoothly without stalling
+    while (this.pathIndex < this.path.length) {
+      const wpCheck = this.path[this.pathIndex];
+      const dCheck = Math.hypot(wpCheck.x + 0.5 - this.x, wpCheck.y + 0.5 - this.y);
+      if (dCheck < 0.28) {
+        this.pathIndex++;
+      } else {
+        break;
       }
     }
 
@@ -471,34 +605,183 @@ export class WardenAgent {
     const dy = wy - this.y;
     const dist = Math.hypot(dx, dy);
 
-    if (dist < 0.22) {
-      this.pathIndex++;
-      return;
-    }
+    if (dist < 1e-4) return;
 
     const speed =
       this.state === 'PURSUIT'
         ? this.tuning.pursuitSpeed
-        : this.state === 'INVESTIGATE' || this.state === 'INTERCEPT' || this.state === 'CHECK_LOCKER'
-          ? this.tuning.investigateSpeed
-          : this.tuning.patrolSpeed;
+        : this.state === 'RETREAT'
+          ? this.tuning.retreatSpeed
+          : this.state === 'INVESTIGATE' ||
+              this.state === 'INTERCEPT' ||
+              this.state === 'CHECK_LOCKER'
+            ? this.tuning.investigateSpeed
+            : this.tuning.patrolSpeed;
 
     const nx = dx / dist;
     const ny = dy / dist;
     const targetAngle = Math.atan2(ny, nx);
-    this.facingAngle = lerpAngle(this.facingAngle, targetAngle, Math.min(1, dt * 8));
+    this.facingAngle = lerpAngle(this.facingAngle, targetAngle, Math.min(1, dt * 9));
 
+    const stepDist = Math.min(dist, speed * dt);
     const moved = moveBodyWithCollision(
       this.level,
       this.x,
       this.y,
-      nx * speed * dt,
-      ny * speed * dt,
+      nx * stepDist,
+      ny * stepDist,
       WARDEN_RADIUS,
       unlockedDoorKeys
     );
     this.x = moved.x;
     this.y = moved.y;
+
+    // Stuck detection & automatic recovery
+    this.stuckCheckTimer += dt;
+    if (this.stuckCheckTimer >= 0.4) {
+      const progress = Math.hypot(this.x - this.lastProgressX, this.y - this.lastProgressY);
+      this.lastProgressX = this.x;
+      this.lastProgressY = this.y;
+      this.stuckCheckTimer = 0;
+
+      if (progress < 0.08) {
+        this.stuckStrikes++;
+        if (this.stuckStrikes === 1) {
+          // Nudge gently toward current walkable tile center to clear any corner catch
+          const tileCx = Math.floor(this.x) + 0.5;
+          const tileCy = Math.floor(this.y) + 0.5;
+          const nudged = moveBodyWithCollision(
+            this.level,
+            this.x,
+            this.y,
+            (tileCx - this.x) * 0.6,
+            (tileCy - this.y) * 0.6,
+            WARDEN_RADIUS,
+            unlockedDoorKeys
+          );
+          this.x = nudged.x;
+          this.y = nudged.y;
+          this.path = [];
+          this.repathTimer = 0;
+        } else {
+          this.stuckStrikes = 0;
+          this.recoverBlockedPath(sim, observer);
+        }
+      } else {
+        this.stuckStrikes = 0;
+      }
+    }
+  }
+
+  private recoverBlockedPath(sim: GameSimulation, observer: MatchObserver): void {
+    this.path = [];
+    this.pathIndex = 0;
+    this.repathTimer = 0;
+    if (this.state === 'RETREAT') {
+      this.searchTarget = this.pickRetreatTarget(sim);
+      return;
+    }
+    this.pendingLockerId = null;
+    this.state = 'PATROL';
+    this.selectAndStartNextTactic(sim, observer);
+  }
+
+  private pickRetreatTarget(sim: GameSimulation): GridPoint {
+    const unlocked = sim.unlockedDoorKeys;
+    const candidates = [
+      ...this.getReachableRooms(unlocked).map((r) => r.center),
+      ...this.level.junctions.filter((j) => this.isReachable(j, unlocked))
+    ];
+
+    let best = { x: Math.floor(this.x), y: Math.floor(this.y) };
+    let bestScore = -Infinity;
+
+    for (const pt of candidates) {
+      const dPlayer = Math.hypot(pt.x + 0.5 - sim.player.x, pt.y + 0.5 - sim.player.y);
+      const dSelf = Math.hypot(pt.x + 0.5 - this.x, pt.y + 0.5 - this.y);
+      if (dSelf < 2.0) continue;
+      // Prefer targets far from player while remaining reasonable to reach
+      const score = dPlayer * 1.4 - dSelf * 0.25;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { ...pt };
+      }
+    }
+    return best;
+  }
+
+  private isReachable(target: GridPoint, unlockedDoors: Set<string>): boolean {
+    const start = { x: Math.floor(this.x), y: Math.floor(this.y) };
+    return findPath(this.level, start, target, { unlockedDoors }).length > 0;
+  }
+
+  private getReachableRooms(unlockedDoors: Set<string>) {
+    const reachable = this.level.rooms.filter((r) =>
+      this.isReachable(r.center, unlockedDoors)
+    );
+    return reachable.length > 0 ? reachable : [this.level.rooms[0]];
+  }
+
+  private pickReachableRoom(unlockedDoors: Set<string>) {
+    return this.rng.pick(this.getReachableRooms(unlockedDoors));
+  }
+
+  private findReachableApproachForLocker(
+    locker: LockerSpot,
+    unlockedDoors: Set<string>
+  ): GridPoint | null {
+    const dirs = [
+      [0, 1],
+      [0, -1],
+      [1, 0],
+      [-1, 0]
+    ];
+    for (const [dx, dy] of dirs) {
+      const nx = locker.x + dx;
+      const ny = locker.y + dy;
+      if (nx < 0 || ny < 0 || nx >= this.level.width || ny >= this.level.height) continue;
+      const tile = this.level.grid[ny][nx];
+      if (!isPassableTile(tile, { unlockedDoors }, nx, ny)) continue;
+      const pt = { x: nx, y: ny };
+      if (this.isReachable(pt, unlockedDoors)) return pt;
+    }
+    return null;
+  }
+
+  private findNearestReachableTile(
+    gx: number,
+    gy: number,
+    unlockedDoors: Set<string>
+  ): GridPoint | null {
+    const direct = { x: gx, y: gy };
+    if (
+      isPassableTile(this.level.grid[gy]?.[gx], { unlockedDoors }, gx, gy) &&
+      this.isReachable(direct, unlockedDoors)
+    ) {
+      return direct;
+    }
+    const dirs = [
+      [0, 1],
+      [0, -1],
+      [1, 0],
+      [-1, 0],
+      [1, 1],
+      [-1, -1],
+      [1, -1],
+      [-1, 1]
+    ];
+    for (const [dx, dy] of dirs) {
+      const nx = gx + dx;
+      const ny = gy + dy;
+      if (nx < 0 || ny < 0 || nx >= this.level.width || ny >= this.level.height) continue;
+      if (
+        isPassableTile(this.level.grid[ny][nx], { unlockedDoors }, nx, ny) &&
+        this.isReachable({ x: nx, y: ny }, unlockedDoors)
+      ) {
+        return { x: nx, y: ny };
+      }
+    }
+    return null;
   }
 
   private rewardCurrentTactic(reward: number): void {
@@ -555,7 +838,7 @@ export class WardenAgent {
     return best;
   }
 
-  private pickHeatmapHotspot(): GridPoint | null {
+  private pickHeatmapHotspot(unlockedDoors: Set<string>): GridPoint | null {
     let bestIdx = -1;
     let bestVal = 0.05;
     for (let i = 0; i < this.memory.heatmap.length; i++) {
@@ -575,10 +858,10 @@ export class WardenAgent {
       this.level.height - 2,
       Math.max(1, Math.floor(((hy + 0.5) / HEATMAP_SIZE) * this.level.height))
     );
-    // Snap to nearest room center so target is guaranteed navigable
-    let nearest = this.level.rooms[0].center;
+    const reachableRooms = this.getReachableRooms(unlockedDoors);
+    let nearest = reachableRooms[0].center;
     let minD = Infinity;
-    for (const r of this.level.rooms) {
+    for (const r of reachableRooms) {
       const d = Math.hypot(r.center.x - gx, r.center.y - gy);
       if (d < minD) {
         minD = d;

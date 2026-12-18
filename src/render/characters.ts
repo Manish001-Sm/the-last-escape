@@ -255,6 +255,7 @@ export function createWardenRig(difficulty: Difficulty): WardenRig {
     INTERCEPT: 0x22d3ee,
     CHECK_LOCKER: 0xa855f7,
     PURSUIT: 0xef4444,
+    RETREAT: 0x64748b,
     STUNNED: 0x60a5fa
   };
 
@@ -279,7 +280,14 @@ export function createWardenRig(difficulty: Difficulty): WardenRig {
       beacon.color.setHex(col);
 
       coneMesh.visible = state !== 'STUNNED';
-      coneMat.opacity = state === 'PURSUIT' ? 0.32 : state === 'INTERCEPT' ? 0.25 : 0.18;
+      coneMat.opacity =
+        state === 'PURSUIT'
+          ? 0.32
+          : state === 'INTERCEPT'
+            ? 0.25
+            : state === 'RETREAT'
+              ? 0.08
+              : 0.18;
     },
     dispose() {
       beacon.dispose();

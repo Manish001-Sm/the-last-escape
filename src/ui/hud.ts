@@ -2,6 +2,7 @@ import { WardenAgent } from '../ai/warden';
 import { GameSimulation } from '../sim/engine';
 import { SimEvent } from '../sim/types';
 import { TileType } from '../world/types';
+import { buildMinimapSnapshot, MINIMAP_COLORS } from './minimapModel';
 
 export class GameHUD {
   readonly element: HTMLDivElement;
@@ -70,7 +71,7 @@ export class GameHUD {
           <div data-tools class="mono" style="margin-top:7px;font-size:0.78rem;color:var(--text-muted);"></div>
         </div>
 
-        <div class="hud-card" style="text-align:center;min-width:300px;max-width:360px;">
+        <div class="hud-card" style="text-align:center;min-width:290px;max-width:350px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <span style="font-weight:700;font-size:0.86rem;color:var(--accent-cyan);">Escape Objectives</span>
             <span class="mono" data-timer style="font-size:1.05rem;font-weight:700;">00:00</span>
@@ -78,19 +79,35 @@ export class GameHUD {
           <div data-objective class="obj-list"></div>
         </div>
 
-        <div style="display:flex;gap:10px;align-items:flex-start;">
-          <div data-warden-card class="hud-card warden-chip">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <span style="font-weight:700;font-size:0.88rem;">Warden Threat</span>
-              <div style="display:flex;gap:6px;align-items:center;">
-                <span data-threat class="mono status-pill">CALM</span>
-                <span data-warden-state class="mono" style="font-size:0.78rem;font-weight:700;">PATROL</span>
+        <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
+          <div style="display:flex;gap:8px;align-items:flex-start;">
+            <div data-warden-card class="hud-card warden-chip">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <span style="font-weight:700;font-size:0.88rem;">Warden Threat</span>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <span data-threat class="mono status-pill">CALM</span>
+                  <span data-warden-state class="mono" style="font-size:0.78rem;font-weight:700;">PATROL</span>
+                </div>
               </div>
+              <div data-warden-reason style="font-size:0.84rem;color:var(--text-primary);"></div>
+              <div data-warden-meta class="mono" style="font-size:0.76rem;color:var(--text-muted);"></div>
             </div>
-            <div data-warden-reason style="font-size:0.84rem;color:var(--text-primary);"></div>
-            <div data-warden-meta class="mono" style="font-size:0.76rem;color:var(--text-muted);"></div>
+            <button type="button" data-pause class="btn interactive-layer" style="padding:10px 14px;">Pause</button>
           </div>
-          <button type="button" data-pause class="btn interactive-layer" style="padding:10px 14px;">Pause</button>
+
+          <div class="hud-card minimap-wrap">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span style="font-weight:700;font-size:0.8rem;color:var(--text-primary);">Sector Minimap</span>
+              <span class="mono" style="font-size:0.7rem;color:var(--text-muted);">LIVE</span>
+            </div>
+            <canvas id="minimap-canvas" width="180" height="180"></canvas>
+            <div class="minimap-legend mono">
+              <span class="legend-item"><span class="legend-swatch" style="background:${MINIMAP_COLORS.player};border-radius:50%;"></span>You (Blue)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:${MINIMAP_COLORS.keycard};"></span>Keycards (Green)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:${MINIMAP_COLORS.hidingSpot};"></span>Hiding (Purple)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:${MINIMAP_COLORS.wardenPursuit};border-radius:50%;"></span>Warden (Near)</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -101,10 +118,6 @@ export class GameHUD {
         <div class="hud-card" style="font-size:0.8rem;color:var(--text-muted);line-height:1.45;">
           <div><span class="mono" style="color:var(--text-primary);">WASD</span> Move · <span class="mono" style="color:var(--text-primary);">Shift</span> Sprint · <span class="mono" style="color:var(--text-primary);">C</span> Crouch</div>
           <div><span class="mono" style="color:var(--text-primary);">E</span> Interact/Hide · <span class="mono" style="color:var(--text-primary);">Q</span> Decoy · <span class="mono" style="color:var(--text-primary);">F</span> EMP · <span class="mono" style="color:var(--text-primary);">L</span> Light</div>
-        </div>
-        <div class="hud-card minimap-wrap">
-          <canvas id="minimap-canvas" width="164" height="164"></canvas>
-          <span class="mono" style="font-size:0.7rem;color:var(--text-muted);">Radar · Cyan:You · Amber/Red:Keys · Green:Open</span>
         </div>
       </div>
     `;
@@ -172,7 +185,10 @@ export class GameHUD {
       } else if (ev.type === 'EMP_TRIGGERED') {
         this.pushToast('EMP Pulse Discharged', '#38bdf8');
       } else if (ev.type === 'PLAYER_HIT') {
-        this.pushToast(`Hit by Warden! Shield remaining: ${ev.remainingHp}/${2}`, '#ef4444');
+        this.pushToast(
+          `Hit by Warden! Shield: ${ev.remainingHp}/2 — Warden disengaging briefly, RUN!`,
+          '#ef4444'
+        );
         if (!reduceFlashing) {
           this.hitFlashEl.style.opacity = '1';
           setTimeout(() => {
@@ -245,7 +261,6 @@ export class GameHUD {
 
     this.toolsEl.textContent = `EMP [F]: ${p.empCharges} · Decoy [Q]: ${p.decoyCharges} · Hack: ${Math.round(p.overrideProgress * 100)}%`;
 
-    // Step-by-step escape checklist reflecting exact simulation mechanics
     const step1Cls = p.hasKey1 ? 'done' : 'active';
     const step2Cls = p.hasKey2 ? 'done' : p.hasKey1 ? 'active' : '';
     const step3Cls = p.hasKey2 ? 'active' : '';
@@ -274,6 +289,10 @@ export class GameHUD {
       this.threatEl.textContent = `STUN ${tel.stunRemaining.toFixed(1)}s`;
       this.threatEl.style.color = '#60a5fa';
       this.threatEl.style.borderColor = '#60a5fa';
+    } else if (tel.state === 'RETREAT') {
+      this.threatEl.textContent = `RECOVER ${tel.retreatRemaining.toFixed(1)}s`;
+      this.threatEl.style.color = '#38bdf8';
+      this.threatEl.style.borderColor = '#38bdf8';
     } else if (tel.state === 'PURSUIT') {
       this.threatEl.textContent = 'HUNTING!';
       this.threatEl.style.color = '#ef4444';
@@ -313,64 +332,96 @@ export class GameHUD {
     const ch = this.minimapCanvas.height;
     const cellW = cw / width;
     const cellH = ch / height;
+    const snap = buildMinimapSnapshot(sim, warden);
 
     ctx.fillStyle = '#060a10';
     ctx.fillRect(0, 0, cw, ch);
 
+    // Draw maze layout (faint blueprint for unexplored tiles, crisp contrast for explored tiles)
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
-        if (!sim.exploredTiles.has(`${x},${y}`)) continue;
+        const explored = sim.exploredTiles.has(`${x},${y}`);
         const t = grid[y][x];
         if (t === TileType.WALL || t === TileType.PILLAR) {
-          ctx.fillStyle = '#2b3b52';
+          ctx.fillStyle = explored ? '#2f4159' : '#0d1521';
         } else if (t === TileType.EXIT_MAIN) {
-          ctx.fillStyle = sim.player.hasKey2 ? '#10b981' : '#ef4444';
+          ctx.fillStyle = sim.player.hasKey2 ? '#10b981' : '#f8fafc';
         } else if (t === TileType.EXIT_ALT) {
-          ctx.fillStyle = sim.player.overrideComplete ? '#10b981' : '#f59e0b';
+          ctx.fillStyle = sim.player.overrideComplete ? '#10b981' : '#fbbf24';
         } else if (t === TileType.DOOR_T1 || t === TileType.DOOR_T2) {
-          ctx.fillStyle = sim.isDoorUnlocked(x, y) ? '#10b981' : '#f59e0b';
+          ctx.fillStyle = sim.isDoorUnlocked(x, y)
+            ? MINIMAP_COLORS.doorUnlocked
+            : MINIMAP_COLORS.doorLocked;
         } else if (t === TileType.TERMINAL) {
-          ctx.fillStyle = sim.player.overrideComplete ? '#10b981' : '#22d3ee';
-        } else if (t === TileType.LOCKER) {
-          ctx.fillStyle = '#38bdf8';
+          ctx.fillStyle = sim.player.overrideComplete ? '#10b981' : MINIMAP_COLORS.terminal;
         } else {
-          ctx.fillStyle = '#131d2b';
+          ctx.fillStyle = explored ? '#172334' : '#090f18';
         }
         ctx.fillRect(x * cellW, y * cellH, Math.ceil(cellW), Math.ceil(cellH));
       }
     }
 
-    // Uncollected items in explored tiles
-    for (const item of sim.level.items) {
-      if (item.collected) continue;
-      if (!sim.exploredTiles.has(`${item.x},${item.y}`)) continue;
-      ctx.fillStyle =
-        item.kind === 'KEYCARD_1'
-          ? '#f59e0b'
-          : item.kind === 'KEYCARD_2'
-            ? '#ef4444'
-            : '#a855f7';
-      ctx.fillRect(
-        (item.x + 0.2) * cellW,
-        (item.y + 0.2) * cellH,
-        Math.max(3, cellW * 0.6),
-        Math.max(3, cellH * 0.6)
-      );
+    // Hiding Spots: Vibrant Purple (#d946ef), always visible and aligned to tile centers
+    for (const h of snap.hidingSpots) {
+      const px = h.x * cellW;
+      const py = h.y * cellH;
+      const size = Math.max(5, Math.min(cellW, cellH) * 0.72);
+      ctx.fillStyle = MINIMAP_COLORS.hidingSpot;
+      ctx.fillRect(px - size / 2, py - size / 2, size, size);
+      ctx.strokeStyle = '#f5d0fe';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px - size / 2, py - size / 2, size, size);
     }
 
-    // Player marker
-    ctx.fillStyle = '#22d3ee';
-    ctx.beginPath();
-    ctx.arc(sim.player.x * cellW, sim.player.y * cellH, Math.max(3, cellW * 0.45), 0, Math.PI * 2);
-    ctx.fill();
-
-    // Show Warden radar blip only when close (< 7 tiles) or actively pursuing
-    const dist = Math.hypot(warden.x - sim.player.x, warden.y - sim.player.y);
-    if (dist < 7 || warden.state === 'PURSUIT') {
-      ctx.fillStyle = warden.state === 'PURSUIT' ? '#ef4444' : '#f59e0b';
+    // Uncollected Keycards: Bright Green (#22c55e), removed immediately once collected
+    for (const k of snap.keycards) {
+      const px = k.x * cellW;
+      const py = k.y * cellH;
+      const r = Math.max(3.6, Math.min(cellW, cellH) * 0.44);
+      ctx.fillStyle = MINIMAP_COLORS.keycard;
       ctx.beginPath();
-      ctx.arc(warden.x * cellW, warden.y * cellH, Math.max(3, cellW * 0.48), 0, Math.PI * 2);
+      ctx.moveTo(px, py - r);
+      ctx.lineTo(px + r, py);
+      ctx.lineTo(px, py + r);
+      ctx.lineTo(px - r, py);
+      ctx.closePath();
       ctx.fill();
+      ctx.strokeStyle = '#bbf7d0';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+
+    // Player Character: Bright Blue (#3b82f6) with directional heading indicator
+    const plx = snap.player.x * cellW;
+    const ply = snap.player.y * cellH;
+    const pr = Math.max(3.8, Math.min(cellW, cellH) * 0.46);
+    ctx.fillStyle = MINIMAP_COLORS.player;
+    ctx.beginPath();
+    ctx.arc(plx, ply, pr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#bfdbfe';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(plx, ply);
+    ctx.lineTo(
+      plx + Math.cos(snap.player.facingAngle) * (pr + 3),
+      ply + Math.sin(snap.player.facingAngle) * (pr + 3)
+    );
+    ctx.stroke();
+
+    // Warden blip when nearby or actively pursuing
+    if (snap.warden) {
+      const wx = snap.warden.x * cellW;
+      const wy = snap.warden.y * cellH;
+      const wr = Math.max(3.6, Math.min(cellW, cellH) * 0.45);
+      ctx.fillStyle = snap.warden.color;
+      ctx.beginPath();
+      ctx.arc(wx, wy, wr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fecaca';
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
   }
 }
